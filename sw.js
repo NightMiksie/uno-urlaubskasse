@@ -1,11 +1,13 @@
 // Offline-Cache für die UNO Urlaubskasse.
 // Bei Änderungen an der App VERSION erhöhen, damit das Handy die neuen Dateien lädt.
-const VERSION = "uno-kasse-v1";
+const VERSION = "uno-kasse-v3";
 const FILES = [
   "./",
   "index.html",
   "styles.css",
   "app.js",
+  "ocr.js",
+  "kasse.js",
   "manifest.webmanifest",
   "fonts/fredoka.woff2",
   "icons/icon.svg",

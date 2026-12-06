@@ -16,7 +16,7 @@
   <div id="app">
     <header class="topbar">
       <div class="logo"><div class="mini-card"><i>U</i></div> Urlaubskasse</div>
-      <button class="kasse-pill" id="kassePill" data-act="tab" data-tab="stats" aria-label="Urlaubskasse anzeigen">
+      <button class="kasse-pill" id="kassePill" data-act="tab" data-tab="kasse" aria-label="Urlaubskasse anzeigen">
         <span class="pig">🐷</span><span id="kasseAmount">0,00 €</span>
       </button>
     </header>
@@ -24,6 +24,7 @@
     <nav class="tabbar" id="tabbar">
       <button data-act="tab" data-tab="game"><span class="ic">🃏</span>Spiel</button>
       <button data-act="tab" data-tab="history"><span class="ic">📜</span>Verlauf</button>
+      <button data-act="tab" data-tab="kasse"><span class="ic">🐷</span>Kasse</button>
       <button data-act="tab" data-tab="stats"><span class="ic">📊</span>Statistik</button>
       <button data-act="tab" data-tab="players"><span class="ic">👥</span>Spieler</button>
     </nav>
@@ -31,5 +32,7 @@
   <div id="overlayRoot"></div>
   <canvas id="fx"></canvas>
   <script src="app.js"></script>
+  <script src="ocr.js"></script>
+  <script src="kasse.js"></script>
 </body>
 </html>

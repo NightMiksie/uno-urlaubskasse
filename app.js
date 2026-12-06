@@ -14,6 +14,7 @@ const defaultState = () => ({
   version: 1,
   players: [],
   games: [],
+  ledger: [], // Kassenbuch: Monatsbeiträge, Einzahlungen, Entnahmen (kasse.js)
   activeGameId: null,
   settings: { centsPerPoint: 1, roundsPerGame: 30, sound: true, vibrate: true },
 });
@@ -62,6 +63,11 @@ function unoCounts(g) {
 }
 const cents = (points, g) => points * (g ? g.centsPerPoint : S.settings.centsPerPoint);
 function gameCents(g) { const t = totals(g); return Object.values(t).reduce((a, b) => a + b, 0) * g.centsPerPoint; }
+// Tatsächlich eingezahlt (meist aufgerundet). g.paid = { spielerId: Cent } – fehlt ein Eintrag, gilt der berechnete Betrag.
+const owedCents = (g, id) => cents(totals(g)[id] || 0, g);
+const hasPaid = (g, id) => g.paid != null && g.paid[id] != null;
+const paidCents = (g, id) => (hasPaid(g, id) ? g.paid[id] : owedCents(g, id));
+const gamePaidCents = (g) => g.playerIds.reduce((s, id) => s + paidCents(g, id), 0);
 function ranking(g) {
   const t = totals(g);
   return [...g.playerIds].sort((a, b) => t[a] - t[b]);
@@ -69,7 +75,10 @@ function ranking(g) {
 function sortedGames() {
   return [...S.games].sort((a, b) => (a.date === b.date ? a.createdAt - b.createdAt : a.date < b.date ? -1 : 1));
 }
-function kasseTotal() { return S.games.reduce((s, g) => s + gameCents(g), 0); }
+function kasseTotal() {
+  const games = S.games.reduce((s, g) => s + gamePaidCents(g), 0);
+  return (S.ledger || []).reduce((s, e) => s + (e.kind === "withdraw" ? -e.cents : e.cents), games);
+}
 
 /* ---------------------------- FX: sound, vibration, confetti ---------------------------- */
 let audioCtx;
@@ -174,6 +183,7 @@ function closeOverlay() {
   const cb = root._onClose;
   root.innerHTML = ""; root._onClose = null;
   wiz = null;
+  if (imp) { if (imp.stage === "busy") imp.cancel?.(); saveDraftSoon(); imp = null; } // Foto-Import: Entwurf merken
   if (cb) cb();
 }
 function confirmBox(title, text, okLabel = "Ja", danger = false) {
@@ -200,7 +210,7 @@ let wiz = null;
 function render() {
   document.querySelectorAll("#tabbar button").forEach((b) => b.classList.toggle("active", b.dataset.tab === ui.tab));
   const v = $("#view");
-  const views = { game: viewGame, history: viewHistory, stats: viewStats, players: viewPlayers };
+  const views = { game: viewGame, history: viewHistory, kasse: viewKasse, stats: viewStats, players: viewPlayers };
   v.innerHTML = `<div class="view">${views[ui.tab]()}</div>`;
   updateKasse();
 }
@@ -291,9 +301,11 @@ function viewNewGame() {
       ${ui.selected.length < 2 ? `<p class="small muted center">Mindestens 2 Spieler auswählen.</p>` : ""}` : `
       <div class="empty"><span class="big-emoji">👥</span>Noch keine Spieler angelegt.</div>
       <button class="btn big yellow" data-act="addPlayer">➕ Ersten Spieler anlegen</button>`}
+    ${contribReminder()}
     <h3>Mehr</h3>
     <div class="btn-col">
-      <button class="btn" data-act="openBackfill">📝 Altes Spiel nachtragen</button>
+      <button class="btn" data-act="openImport">📷 Alte Tabelle vom Foto einlesen</button>
+      <button class="btn" data-act="openBackfill">📝 Altes Spiel von Hand nachtragen</button>
       ${active.length ? `<button class="btn" data-act="addPlayer">➕ Spieler hinzufügen</button>` : ""}
     </div>`;
 }
@@ -467,9 +479,9 @@ function viewHistory() {
       <div class="info"><div class="ttl">${roundCount(g)} Runden ${g.id === S.activeGameId ? '<span class="tag live">läuft</span>' : ""} ${g.retro ? '<span class="tag">nachgetragen</span>' : ""}</div>
         <div class="small" style="color:#6b6585">${roundCount(g) ? "👑 " + esc(win.name) : "noch keine Runde gespielt"}</div>
         <div class="avatars">${g.playerIds.map((id) => { const p = player(id); return `<span class="avatar sm" style="background:${p.color}">${p.emoji}</span>`; }).join("")}</div></div>
-      <div class="sum">${fmtEUR(gameCents(g))}</div></button>`;
+      <div class="sum">${fmtEUR(gamePaidCents(g))}${g.paid ? `<small>💶 eingezahlt</small>` : ""}</div></button>`;
   }).join("");
-  return `<div class="row"><h2>Verlauf</h2><span class="spacer"></span><button class="btn sm yellow" data-act="openBackfill">📝 Nachtragen</button></div>
+  return `<div class="row"><h2>Verlauf</h2><span class="spacer"></span><button class="btn sm" data-act="openImport" aria-label="Tabelle vom Foto einlesen">📷 Foto</button><button class="btn sm yellow" data-act="openBackfill">📝 Nachtragen</button></div>
     ${list.length ? items : `<div class="empty"><span class="big-emoji">📜</span>Noch keine Spiele. Starte eins oder trage ein altes nach!</div>`}`;
 }
 
@@ -481,14 +493,16 @@ function viewGameDetail(g) {
     return `<div class="score-row ${i === 0 ? "leader" : ""}"><div class="place">${i === 0 ? "👑" : i + 1}</div>
       <div class="avatar" style="background:${p.color}">${p.emoji}</div>
       <div><div class="name">${esc(p.name)}</div><div class="sub">${t[id]} Punkte · ${u[id]}× UNO</div></div>
-      <div class="money">${fmtEUR(cents(t[id], g))}</div></div>`;
+      <div class="money">${fmtEUR(paidCents(g, id))}${hasPaid(g, id) && paidCents(g, id) !== owedCents(g, id) ? `<small>berechnet ${fmtEUR(owedCents(g, id))}</small>` : ""}</div></div>`;
   }).join("");
   return `
     <div class="row"><button class="icon-btn" data-act="backToList">←</button><h2 style="margin:0">${fmtDate(g.date)}</h2></div>
     <p class="muted small">${roundCount(g)} von ${g.plannedRounds || roundCount(g)} Runden · ${fmtNum(g.centsPerPoint, 2)} Cent/Punkt
       ${isActive ? '· <span class="tag live">läuft gerade</span>' : ""} ${g.retro ? '· <span class="tag">nachgetragen</span>' : ""}</p>
     ${g.note ? `<p>📝 ${esc(g.note)}</p>` : ""}
-    <div class="card" style="text-align:center;margin-bottom:14px"><div class="small" style="color:#6b6585">Topf</div><div style="font-size:36px;font-weight:700">${fmtEUR(gameCents(g))}</div></div>
+    <div class="card" style="text-align:center;margin-bottom:14px"><div class="small" style="color:#6b6585">${g.paid ? "Tatsächlich eingezahlt" : "Topf"}</div><div style="font-size:36px;font-weight:700">${fmtEUR(gamePaidCents(g))}</div>
+      ${g.paid ? `<div class="small" style="color:#6b6585">berechnet ${fmtEUR(gameCents(g))} · ${gamePaidCents(g) >= gameCents(g) ? "aufgerundet +" : "weniger −"}${fmtEUR(Math.abs(gamePaidCents(g) - gameCents(g)))}</div>` : ""}
+      ${!isActive ? `<button class="btn sm yellow" style="margin-top:10px" data-act="openPaid" data-game="${g.id}">💶 ${g.paid ? "Einzahlung ändern" : "Tatsächlich eingezahlt eintragen"}</button>` : ""}</div>
     <div class="scoreboard">${summary}</div>
     ${g.mode === "rounds" ? `
       <h3>Rundentabelle <span class="small muted">(antippen zum Ändern)</span></h3>
@@ -498,6 +512,8 @@ function viewGameDetail(g) {
     <h3>Bearbeiten</h3>
     <div class="btn-col">
       ${isActive ? `<button class="btn green" data-act="tab" data-tab="game">🃏 Zum laufenden Spiel</button>` : `<button class="btn" data-act="showEnd" data-game="${g.id}">🏆 Siegerehrung ansehen</button>`}
+      ${photoIds.has(g.id) ? `<button class="btn" data-act="showPhoto" data-game="${g.id}">📷 Originalfoto ansehen</button>` : ""}
+      ${!isActive && g.mode === "rounds" ? `<button class="btn" data-act="openGameAsTable" data-game="${g.id}">🧾 Als Tabelle bearbeiten${photoIds.has(g.id) ? " (mit Foto)" : ""}</button>` : ""}
       <button class="btn" data-act="editMeta" data-game="${g.id}">✏️ Datum, Notiz${g.mode === "totals" ? " & Punkte" : ""} ändern</button>
       <button class="btn red" data-act="deleteGame" data-game="${g.id}">🗑️ Spiel löschen</button>
     </div>`;
@@ -525,6 +541,7 @@ function renderBackfill() {
   }).join("");
   const html = `
     <div class="sheet-head"><button class="icon-btn" data-act="close">✕</button><b>Altes Spiel nachtragen</b><span style="width:44px"></span></div>
+    <button class="btn" style="width:100%;margin-bottom:14px" data-act="openImport">📷 Zettel lieber fotografieren & auslesen</button>
     <div class="field"><label>Datum</label><input type="date" id="bfDate" value="${bf.date}"></div>
     <div class="field"><label>Mitspieler</label><div class="row wrap">${chips}</div></div>
     <div class="field"><label>Wie genau?</label><div class="seg">
@@ -611,7 +628,7 @@ function computeStats(games) {
     const t = totals(g), u = unoCounts(g), order = ranking(g), rc = roundCount(g);
     if (!rc) continue;
     g.playerIds.forEach((id) => {
-      const s = ensure(id), c = cents(t[id], g);
+      const s = ensure(id), c = paidCents(g, id);
       s.games++; s.rounds += rc; s.points += t[id]; s.cents += c; s.unos += u[id];
       if (s.best == null || c < s.best) s.best = c;
       if (s.worst == null || c > s.worst) s.worst = c;
@@ -631,7 +648,7 @@ function viewStats() {
   const years = [...new Set(S.games.map((g) => g.date.slice(0, 4)))].sort().reverse();
   if (ui.statsYear !== "all" && !years.includes(ui.statsYear)) ui.statsYear = "all";
   const games = sortedGames().filter((g) => roundCount(g) && (ui.statsYear === "all" || g.date.startsWith(ui.statsYear)));
-  const total = games.reduce((s, g) => s + gameCents(g), 0);
+  const total = games.reduce((s, g) => s + gamePaidCents(g), 0);
   const totalRounds = games.reduce((s, g) => s + roundCount(g), 0);
   const stats = computeStats(games).sort((a, b) => b.cents - a.cents);
   const yearSeg = `<div class="seg"><button class="${ui.statsYear === "all" ? "on" : ""}" data-act="statsYear" data-y="all">Alle</button>${years.map((y) => `<button class="${ui.statsYear === y ? "on" : ""}" data-act="statsYear" data-y="${y}">${y}</button>`).join("")}</div>`;
@@ -664,7 +681,7 @@ function viewStats() {
     let acc = 0;
     const values = games.map((g) => {
       if (!g.playerIds.includes(id)) return ui.chartMode === "cum" ? acc : null;
-      const c = cents(totals(g)[id], g) / 100;
+      const c = paidCents(g, id) / 100;
       acc += c;
       return ui.chartMode === "cum" ? acc : c;
     });
@@ -675,7 +692,7 @@ function viewStats() {
   return `
     <div class="row"><h2>Statistik</h2></div>
     ${years.length > 1 ? `<div style="margin-bottom:12px">${yearSeg}</div>` : ""}
-    <div class="card jar"><div class="pigbig">🐷</div><div><div class="small" style="color:#6b6585">Urlaubskasse ${ui.statsYear === "all" ? "gesamt" : ui.statsYear}</div>
+    <div class="card jar"><div class="pigbig">🐷</div><div><div class="small" style="color:#6b6585">Aus UNO-Spielen ${ui.statsYear === "all" ? "gesamt" : ui.statsYear}</div>
       <div class="amount">${fmtEUR(total)}</div><div class="small" style="color:#6b6585">${games.length} Spiele · ${totalRounds} Runden · Ø ${fmtEUR(total / games.length)} pro Spiel</div></div></div>
     <h3>Ehrentitel</h3><div class="awards">${aw.join("")}</div>
     <h3>Wer hat wie viel eingezahlt?</h3><div class="card">${bars}</div>
@@ -744,9 +761,10 @@ function viewPlayers() {
       <div class="row" style="justify-content:space-between"><b>🔊 Töne</b><button class="btn sm ${st.sound ? "green" : ""}" data-act="toggleSetting" data-key="sound">${st.sound ? "An" : "Aus"}</button></div>
       <div class="row" style="justify-content:space-between;margin-top:10px"><b>📳 Vibration</b><button class="btn sm ${st.vibrate ? "green" : ""}" data-act="toggleSetting" data-key="vibrate">${st.vibrate ? "An" : "Aus"}</button></div>
     </div>
+    ${ocrSettingsCard()}
     <h3>Datensicherung</h3>
     <div class="card">
-      <p class="small" style="color:#6b6585;margin-top:0">Alle Daten liegen nur auf diesem Handy. Mach ab und zu ein Backup (z. B. in Google Drive oder per WhatsApp an dich selbst).</p>
+      <p class="small" style="color:#6b6585;margin-top:0">Alle Daten liegen nur auf diesem Handy. Mach ab und zu ein Backup (z. B. in Google Drive oder per WhatsApp an dich selbst). Fotos eingelesener Zettel sind nicht im Backup.</p>
       <div class="btn-col"><button class="btn blue" data-act="exportData">💾 Backup exportieren</button>
       <button class="btn" data-act="importData">📂 Backup importieren</button></div>
       <input type="file" id="importFile" accept="application/json,.json" hidden>
@@ -801,10 +819,10 @@ async function importFile(file) {
   try {
     const d = JSON.parse(await file.text());
     if (!Array.isArray(d.players) || !Array.isArray(d.games)) throw new Error("Format");
-    const ok = await confirmBox("Backup importieren?", `${d.players.length} Spieler und ${d.games.length} Spiele werden geladen. Die aktuellen Daten auf diesem Handy werden <b>ersetzt</b>.`, "Importieren", true);
+    const ok = await confirmBox("Backup importieren?", `${d.players.length} Spieler, ${d.games.length} Spiele und ${(d.ledger || []).length} Kassenbuchungen werden geladen. Die aktuellen Daten auf diesem Handy werden <b>ersetzt</b>.`, "Importieren", true);
     if (!ok) return;
     const base = defaultState();
-    S = { ...base, players: d.players, games: d.games, activeGameId: d.activeGameId || null, settings: { ...base.settings, ...(d.settings || {}) } };
+    S = { ...base, players: d.players, games: d.games, ledger: Array.isArray(d.ledger) ? d.ledger : [], activeGameId: d.activeGameId || null, settings: { ...base.settings, ...(d.settings || {}) } };
     save(); ui.gameId = null; ui.selected = null; render(); toast("Backup geladen ✅");
   } catch (e) { toast("Das ist keine gültige Backup-Datei 😕"); }
 }
@@ -849,6 +867,8 @@ const A = {
     save(); closeOverlay(); ui.selected = null; ui.tab = "history"; ui.gameId = g.id; render();
     coinRain(Math.round(gameCents(g) / 20)); updateKasse(true);
     toast(`Spiel gespeichert · <b>${fmtEUR(gameCents(g))}</b> in die Urlaubskasse 🏖️`);
+    // Direkt danach: was wurde tatsächlich eingezahlt (aufgerundet)?
+    setTimeout(() => openPaidDialog(g.id, true), 1200);
   },
   abortGame: async () => {
     const g = activeGame();
@@ -901,6 +921,7 @@ const A = {
     if (!(await confirmBox("Spiel löschen?", `Spiel vom ${fmtDate(g.date)} (${fmtEUR(gameCents(g))}) wird endgültig gelöscht.`, "Löschen", true))) return;
     S.games = S.games.filter((x) => x.id !== g.id);
     if (S.activeGameId === g.id) S.activeGameId = null;
+    ocrOnGameDeleted(g.id);
     save(); ui.gameId = null; render(); sadTrombone();
   },
 
@@ -962,7 +983,7 @@ document.addEventListener("pointerdown", () => {
 }, true);
 addEventListener("popstate", () => {
   backArmed = false;
-  if ($("#overlayRoot").innerHTML) { wiz ? A.wizBack() : closeOverlay(); }
+  if ($("#overlayRoot").innerHTML) { wiz ? A.wizBack() : imp ? A.impClose() : closeOverlay(); }
   else if (ui.tab === "history" && ui.gameId) { ui.gameId = null; render(); }
   else if (ui.tab !== "game") { ui.tab = "game"; render(); }
   else history.back();
@@ -970,7 +991,8 @@ addEventListener("popstate", () => {
 
 /* ---------------------------- Start ---------------------------- */
 if (S.activeGameId && !game(S.activeGameId)) S.activeGameId = null;
-render();
+// Erst rendern, wenn auch ocr.js und kasse.js geladen sind
+document.addEventListener("DOMContentLoaded", () => render());
 if ("serviceWorker" in navigator && location.protocol !== "file:") {
   navigator.serviceWorker.register("sw.js").catch(console.warn);
 }
